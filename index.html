@@ -211,7 +211,7 @@ function targetFor(id,b=state.block,w=state.week){
   const ex=EX[id];
   if(isDeload(w)){
     if(ex.noDeload) return null;
-    let base=null; for(let k=5;k>=1&&base==null;k--){const l=lastLog(id,b,k);if(l)base=l.weight}
+    let base=null; for(let k=5;k>=1;k--){const l=lastLog(id,b,k);if(l&&(base==null||l.weight>base))base=l.weight} // sobre el peso más alto que moviste en el bloque
     if(base==null) base=targetFor(id,b,5);
     return roundTo(base*ex.deload,ex.round);
   }
@@ -219,26 +219,34 @@ function targetFor(id,b=state.block,w=state.week){
     if(b===1) return ex.seed??ex.start2;
     const s2=lastLog(id,b-1,2), s5=lastLog(id,b-1,5);
     const base=s2?s2.weight:targetFor(id,b-1,2);
-    const strongDone=s5?s5.completed==='yes':true;
-    return roundTo(base+(strongDone?ex.blockStep:0),ex.round);
+    const strongDone=s5?failKind(s5)!=='fallo':true; // completar la semana fuerte o quedarse a 1–2 reps vale
+    // si en el bloque anterior hubo bajada del −10 % (2 fallos seguidos con el mismo peso), el bloque nuevo no sube
+    let reset=false; for(let k=3;k<=5;k++){const a=lastLog(id,b-1,k-1),c=lastLog(id,b-1,k);if(a&&c&&a.completed==='no'&&c.weight<a.weight)reset=true}
+    return roundTo(base+(strongDone&&!reset?ex.blockStep:0),ex.round);
   }
   if(b===1&&w===2&&ex.start2!=null) return ex.start2;
   const prev=lastLog(id,b,w-1);
   if(!prev){const t=targetFor(id,b,w-1);return t==null?null:roundTo(t+ex.pattern[w-2],ex.round)}
   if(prev.completed==='no'){
-    const pp=w>=3?lastLog(id,b,w-2):null;
-    if(pp&&pp.completed==='no'&&pp.weight===prev.weight) return roundTo(prev.weight*0.9,ex.round); // 2 fallos seguidos: -10 %
+    // intentos seguidos sin completar con este mismo peso
+    const chain=[prev]; for(let k=w-2;k>=1&&chain.length<3;k--){const l=lastLog(id,b,k);if(l&&l.completed==='no'&&l.weight===prev.weight)chain.push(l);else break}
+    if(chain.length>=3) return roundTo(prev.weight*0.9,ex.round); // 3 intentos: estancado de verdad, −10 %
+    if(chain.length===2) return chain.every(l=>failKind(l)==='casi')?prev.weight:roundTo(prev.weight*0.95,ex.round); // 2 intentos: si fue por poco, otro intento; si no, −5 %
     return prev.weight;
   }
   return roundTo(prev.weight+ex.pattern[w-2],ex.round);
 }
 function backoffFor(id,t,w){const ex=EX[id];return ex.backoff&&!isDeload(w)&&!(state.block===1&&w===1)&&t!=null?roundTo(t*ex.backoff,ex.round):null}
-function failCount(){if(isDeload(state.week))return 0;return Object.keys(EX).filter(id=>{const d=currentLog(id);return d&&d.completed==='no'&&!d.partial}).length}
+function repsOf(x){const e=EX[x.exercise];const ps=/(\d+)×(\d+)/.exec(isDeload(x.week)?e.deloadSets:e.sets)||[0,3,3];const n=+ps[1],r=+ps[2];let done=0;if(x.sets)x.sets.forEach(s=>{if(s.done)done+=Math.min(r,s.r)});else done=x.completed==='yes'?n*r:0;return [done,n*r]}
+// 'ok' = todo hecho · 'casi' = faltan 1–2 reps en total · 'fallo' = más que eso (o sin detalle de series)
+function failKind(x){if(!x)return null;if(x.completed==='yes')return 'ok';if(!x.sets)return 'fallo';const [d,t]=repsOf(x);return t-d<=2&&(t-d)/t<=0.17?'casi':'fallo'}
+function failCount(){if(isDeload(state.week))return 0;return Object.keys(EX).filter(id=>{const d=currentLog(id);return d&&!d.partial&&failKind(d)==='fallo'}).length}
 
 const parseSets=str=>{const m=/(\d+)×(\d+)/.exec(str||'');return m?{n:+m[1],r:+m[2]}:{n:3,r:3}};
 const plannedSets=id=>parseSets(isDeload(state.week)?EX[id].deloadSets:EX[id].sets);
 const skey=id=>`${state.block}-${state.week}-${id}`;
 let selDay=null;
+const optionalNow=id=>state.block===1&&state.week===1&&EX[id].isNew; // semana de transición: los ejercicios nuevos se pueden hacer, pero no cuentan
 function getSets(id){
   const d=currentLog(id),{n,r}=plannedSets(id),t=targetFor(id);
   let sets=d&&d.sets?d.sets.map(x=>({...x})):state.drafts[skey(id)]?state.drafts[skey(id)].map(x=>({...x})):null;
@@ -273,11 +281,12 @@ function renderStrength(){
   document.getElementById('failBanner').innerHTML=fails>=2?`<div class="banner"><p><b>${fails} ejercicios sin completar esta semana.</b> Si te notas cansado en general, adelanta la descarga.</p><button class="btn warn" id="earlyDeload">Adelantar descarga</button></div>`:'';
   const eb=document.getElementById('earlyDeload'); if(eb) eb.onclick=earlyDeload;
   const day=selDay; let html=`<div class="card day"><h2>${day}</h2><div class="exlist">`;
-  Object.entries(EX).filter(([id,e])=>e.day===day&&activeIn(id,w)).forEach(([id,e])=>{
+  Object.entries(EX).filter(([id,e])=>e.day===day&&(activeIn(id,w)||optionalNow(id))).forEach(([id,e])=>{
+    const opt=!activeIn(id,w);
     const t=targetFor(id),{n,r}=plannedSets(id),d=currentLog(id),sets=getSets(id),bo=backoffFor(id,t,w);
     const ndone=sets.filter(x=>x.done).length;
-    const stat=d&&!d.partial?(d.completed==='yes'?'<span class="exstat ok">✓ completado</span>':'<span class="exstat no">incompleto</span>'):`<span class="exstat">${ndone}/${n}</span>`;
-    html+=`<div class="exercise"><div class="exhead"><div><h3>${e.name}</h3><div class="target">${fmtKg(t)} <span class="small">${e.unit}</span> <span class="small muted">· ${n}×${r}</span></div></div>${stat}</div>
+    const stat=d&&!d.partial?(d.completed==='yes'?'<span class="exstat ok">✓ completado</span>':`<span class="exstat no">${failKind(d)==='casi'?'casi':'incompleto'} · ${repsOf(d).join('/')} reps</span>`):`<span class="exstat">${ndone}/${n}</span>`;
+    html+=`<div class="exercise"><div class="exhead"><div><h3>${e.name}${opt?' <span class="small muted">· opcional esta semana</span>':''}</h3><div class="target">${fmtKg(t)} <span class="small">${e.unit}</span> <span class="small muted">· ${n}×${r}</span></div></div>${stat}</div>
       <div class="sets">Descanso ${e.rest}${e.power?` · Potencia: ${e.power}`:''}</div>${e.note?`<div class="sets">${e.note}</div>`:''}
       <div class="sets2">`+sets.map((x,i)=>`<div class="setrow${x.done?' done':''}"><span class="sn">S${i+1}</span><input class="field" inputmode="decimal" aria-label="Peso serie ${i+1}" data-ex="${id}" data-i="${i}" data-f="w" value="${fmtKg(x.w)}" /><span class="x">×</span><input class="field" inputmode="numeric" aria-label="Repeticiones serie ${i+1}" data-ex="${id}" data-i="${i}" data-f="r" value="${x.r}" /><button class="chk" data-ex="${id}" data-i="${i}" aria-label="Serie ${i+1} hecha">✓</button></div>`).join('')+
       (bo!=null?(()=>{const b2=(state.drafts[skey(id)+'-bo'])||{w:bo,r:6,done:false};return `<div class="setrow bo${b2.done?' done':''}"><span class="sn">1×6</span><input class="field" inputmode="decimal" aria-label="Peso serie extra" data-ex="${id}" data-i="bo" data-f="w" value="${fmtKg(b2.w)}" /><span class="x">×</span><input class="field" inputmode="numeric" aria-label="Repeticiones serie extra" data-ex="${id}" data-i="bo" data-f="r" value="${b2.r}" /><button class="chk" data-ex="${id}" data-i="bo" aria-label="Serie extra hecha">✓</button></div>`})():'')+
@@ -567,15 +576,18 @@ function renderHow(){
   <ol>
     <li><b>Siempre parte de lo que registras</b>, no de lo que te proponía. Registrar no cambia el objetivo de la semana en curso.</li>
     <li><b>S2 a S5:</b> peso de la semana anterior + la subida de cada ejercicio (tabla de abajo). En banca, militar, dips y dominadas se repite el peso una semana antes de subir, porque los saltos de mancuerna o lastre son grandes.</li>
-    <li><b>S6 · descarga:</b> tu último peso del bloque × el factor de descarga. Desaparecen la serie 1×6, la sentadilla frontal y la banca con pausa; los accesorios bajan a 2 series.</li>
-    <li><b>S1 del bloque siguiente:</b> tu S2 del bloque anterior + un escalón, si completaste la semana fuerte. Si no, repite la S2.</li>
+    <li><b>S6 · descarga:</b> el peso más alto que moviste en el bloque × el factor de descarga. Desaparecen la serie 1×6, la sentadilla frontal y la banca con pausa; los accesorios bajan a 2 series.</li>
+    <li><b>S1 del bloque siguiente:</b> tu S2 del bloque anterior + un escalón, si la semana fuerte salió (completa o "casi") y no tuviste que bajar peso en el bloque. Si no, repite la S2.</li>
     <li><b>Si no registras una semana:</b> calcula como si hubieras hecho el objetivo.</li>
   </ol>
   <h3>Si fallas</h3>
   <ul>
-    <li><b>Una vez:</b> repites ese peso la semana siguiente.</li>
-    <li><b>Dos semanas seguidas con el mismo peso:</b> te propone un 10 % menos para volver a subir.</li>
-    <li><b>2 o más ejercicios sin completar en una semana:</b> aparece el botón para adelantar la descarga.</li>
+    <li>La app cuenta tus repeticiones. <b>"Casi"</b> = te faltaron 1–2 reps en total (p. ej. 11 de 12). <b>"Fallo"</b> = te faltaron más.</li>
+    <li><b>Primera vez sin completar un peso:</b> lo repites la semana siguiente.</li>
+    <li><b>Segunda vez seguida con ese peso:</b> si las dos fueron "casi", lo intentas una tercera vez; estás a punto. Si alguna fue "fallo", bajas un 5 % (un escalón) para hacer series limpias y volver a subir.</li>
+    <li><b>Tercera vez seguida con ese peso:</b> bajas un 10 %. Ahí sí estás estancado.</li>
+    <li><b>Bloque siguiente:</b> si en el bloque tuviste que bajar peso, o fallaste claramente la semana fuerte, el bloque nuevo no sube: empieza en tu S2 y vuelves a ese peso hacia la S3.</li>
+    <li><b>2 o más ejercicios con "fallo" en la misma semana:</b> aparece el botón para adelantar la descarga. Los "casi" no cuentan.</li>
   </ul>
   <h3>Serie extra 1×6</h3>
   <p>Tras las series de 3 de banca y sentadilla, una serie de 6 al ~85–88 % del peso del día. Da más volumen sin cansarte mucho. No se hace en la descarga.</p>
