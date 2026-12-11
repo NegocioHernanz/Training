@@ -82,7 +82,7 @@
 
   <section id="running" class="hidden">
     <div class="card">
-      <div class="row"><div><div class="pill">PLAN 10K</div><div class="big" id="runWeekTitle"></div></div></div>
+      <div class="row"><div><div class="pill">CICLO DE CARRERA</div><div class="big" id="runWeekTitle"></div><div class="muted small">6 semanas, las mismas que el bloque de fuerza. Se repite igual para comparar ritmos en Progreso.</div></div></div>
       <div id="runPlan"></div>
     </div>
     <div class="card">
@@ -112,7 +112,7 @@
   </section>
 
   <section id="history" class="hidden">
-    <div class="card"><div class="pill">PROGRESO</div><div class="big">Tu evolución</div><div class="muted small">Peso de cada ejercicio, sesión a sesión. Toca la gráfica para ver cada punto. La línea discontinua es lo que te queda de este bloque.</div></div>
+    <div class="card"><div class="pill">PROGRESO</div><div class="big">Tu evolución</div><div class="muted small">Peso de cada ejercicio y ritmo de cada distancia, sesión a sesión. Toca la gráfica para ver cada punto. La línea discontinua es lo que te queda de este bloque.</div></div>
     <div id="charts"></div>
     <div class="card"><details class="legacy" id="logsDetails"><summary>Ver y editar todos los registros</summary><div id="historyList" style="margin-top:10px"></div></details>
       <div class="actions"><button class="btn secondary" id="exportData">Exportar copia</button><button class="btn secondary" id="importData">Importar copia</button></div>
@@ -177,6 +177,18 @@ const RUN = [
  {t:'4×1.500 m @ 4:30–4:34/km · rec 2\'',s:"55' suave",reps:Array(4).fill({m:1500}),pace:[270,274]},
  {t:'10×400 m @ 4:05–4:12/km · rec 1\'',s:"60' suave",reps:Array(10).fill({m:400}),pace:[245,252]}
 ];
+// Ciclo de carrera de 6 semanas alineado con el bloque de fuerza (semana de carrera = semana del bloque). Se repite igual en cada bloque para comparar ritmos.
+const CYCLE = [
+ {k:'r400',base:"12×400 m · rec 1'",s:"55–60' suave",reps:Array(12).fill({m:400}),pace:[240,246]},
+ {k:'r1000',base:"5×1 km · rec 2'",s:"55–60' suave",reps:Array(5).fill({m:1000}),pace:[255,260]},
+ {k:'r600',base:'8×600 m · rec 1:30',s:"55–60' suave",reps:Array(8).fill({m:600}),pace:[248,254]},
+ {k:'umbral',base:"2×12' umbral · rec 3'",s:"55–60' suave",reps:Array(2).fill({sec:720}),pace:[280,285]},
+ {k:'r800',base:'6×800 m controlado · rec 1:30',s:"50' suave",reps:Array(6).fill({m:800}),pace:[258,263]},
+ {k:'test',base:'Test 3K o 5K · o rodaje + 6 rectas',s:"45' suave",test:true}
+];
+const SESS={r400:'400 m',r600:'600 m',r800:'800 m',r1000:'1 km',umbral:"Umbral 2×12'",test3k:'Test 3K',test5k:'Test 5K'};
+const cyc=w=>CYCLE[Math.min(Math.max(w,1),CYCLE.length)-1];
+const runText=c=>c.pace?`${c.base} @ ${fmtPace(c.pace[0])}–${fmtPace(c.pace[1])}/km`:c.base;
 const KEY='trainingBlockV3', OLDKEY='trainingBlockV1';
 const fresh=()=>({version:3,block:1,week:2,runWeek:4,logs:[],runLogs:[],legacyLogs:[],drafts:{},acc:{}});
 
@@ -370,30 +382,68 @@ function parseTime(v){v=String(v||'').trim();if(!v)return null;let m,x;if(/[:.,'
 function parseDist(v){v=parseFloat(String(v||'').replace(',','.'));if(!Number.isFinite(v)||v<=0)return null;return v<50?v*1000:v} // <50 = km, si no metros
 function repLabel(r){return r.m?(r.m>=1000?`${fmtKg(r.m/1000)} km`:`${r.m} m`):`${Math.round(r.sec/60)}'`}
 function paceClass(p,range){if(!range||p==null)return '';if(p<range[0]-3)return 'fast';if(p<=range[1]+2)return 'okp';return 'slow'}
-function runLogsFor(week,type){return state.runLogs.filter(x=>x.week===week&&x.type===type)}
+function cycLogs(type){return state.runLogs.filter(x=>x.cycle===state.block&&x.week===state.week&&x.type===type)}
+// Tipo de sesión de un registro: los nuevos lo guardan; los antiguos se deducen de las series o del texto.
+function sessOf(x){
+  if(x.sess)return x.sess;
+  if(x.type!=='Calidad')return null;
+  if(x.reps&&x.reps.length){const m=x.reps.filter(r=>r.main);if(!m.length)return null;
+    if(m.every(r=>String(r.label||'').endsWith("'")))return m.length===2&&m.every(r=>Math.abs(r.sec-720)<5)?'umbral':null;
+    return {400:'r400',600:'r600',800:'r800',1000:'r1000'}[m[0].m]||null}
+  const ds=[...String(x.description||'').matchAll(/(\d+(?:[.,]\d+)?)\s*(km|m)\b/gi)].map(a=>parseFloat(a[1].replace(',','.'))*(a[2].toLowerCase()==='km'?1000:1));
+  if(!ds.length)return null; const mx=Math.max(...ds);
+  return mx<500?'r400':mx<700?'r600':mx<900?'r800':mx<1500?'r1000':mx>=2000?'umbral':null;
+}
+function paceOf(x){
+  if(x.reps&&x.reps.length){const m=x.reps.filter(r=>r.main);const km=m.reduce((a,r)=>a+r.m/1000,0),sec=m.reduce((a,r)=>a+r.sec,0);return km?sec/km:null}
+  const ps=[...String(x.description||'').matchAll(/\ba\s+(\d{1,2})[:'’](\d{2})/g)].map(a=>+a[1]*60+ +a[2]).filter(p=>p>150&&p<360);
+  return ps.length?ps.reduce((a,b)=>a+b,0)/ps.length:null;
+}
+function runSeries(k){
+  const seen=new Set();
+  return state.runLogs.filter(x=>sessOf(x)===k).sort((a,b)=>a.date.localeCompare(b.date)).map(x=>{
+    const v=paceOf(x); if(!v)return null;
+    if(!x.cycle){const key=x.date.slice(0,10);if(seen.has(key))return null;seen.add(key)} // registros antiguos duplicados
+    const t=/^test/.test(k)&&x.reps&&x.reps[0]?' · '+fmtSec(x.reps[0].sec):'';
+    return {v,ok:true,lab:(x.cycle?`Ciclo ${x.cycle} · S${x.week}`:'Plan 10K')+t,date:x.date,cycle:x.cycle||0};
+  }).filter(Boolean);
+}
+function lastBefore(k,cycle){const p=runSeries(k).filter(x=>x.cycle<cycle);return p.length?p[p.length-1]:null}
+function refLine(k){const p=lastBefore(k,state.block);return p?`<br><span class="small muted">${SESS[k]} · última vez ${fmtPace(p.v)}/km (${p.lab})</span>`:''}
 function renderRunning(){
-  const rw=state.runWeek, run=rw<=RUN.length?RUN[rw-1]:null;
-  const done=t=>runLogsFor(rw,t).length?' <span class="small ok">✓ registrado</span>':'';
-  document.getElementById('runWeekTitle').textContent=run?`Semana ${rw} de ${RUN.length}`:'Plan terminado';
-  document.getElementById('runPlan').innerHTML=run?`<div class="planline"><b>Martes · Calidad</b>${done('Calidad')}<br>${run.t}</div><div class="planline"><b>Sábado · Rodaje</b>${done('Rodaje suave')}<br>${run.s}</div><div class="planline"><b>Domingo</b>${done('Hyrox/CrossFit')}<br>${isDeload(state.week)?'Hyrox/CrossFit suave':'Hyrox/CrossFit según sensaciones'}</div>`:'<div class="planline muted">Has completado las 8 semanas del plan 10K.</div>';
+  const w=state.week, c=cyc(w);
+  const done=t=>cycLogs(t).length?' <span class="small ok">✓ registrado</span>':'';
+  document.getElementById('runWeekTitle').textContent=`Ciclo ${state.block} · Semana ${w} de ${CYCLE.length}`;
+  const refs=c.test?refLine('test3k')+refLine('test5k'):refLine(c.k);
+  document.getElementById('runPlan').innerHTML=`<div class="planline"><b>Martes · Calidad</b>${done('Calidad')}<br>${runText(c)}${refs}</div><div class="planline"><b>Sábado · Rodaje suave</b>${done('Rodaje suave')}<br>${c.s}</div><div class="planline"><b>Domingo</b>${done('Hyrox/CrossFit')}<br>${isDeload(state.week)?'Hyrox/CrossFit suave':'Hyrox/CrossFit según sensaciones'}</div>`;
   const last=[...state.runLogs].filter(x=>x.type==='Calidad'&&x.reps).sort((a,b)=>b.date.localeCompare(a.date))[0];
   document.getElementById('lastQuality').innerHTML=last?`<div class="runsum"><div class="small muted">Última calidad · ${new Date(last.date).toLocaleDateString('es-ES',{day:'numeric',month:'short'})}</div>${last.description}</div>`:'';
 }
-let runMode=null, runReps=[];
+let runMode=null, runReps=[], runSess=null;
 function openRunModal(mode){
-  runMode=mode; const rw=state.runWeek, run=rw<=RUN.length?RUN[rw-1]:null; const f=document.getElementById('runForm');
+  runMode=mode; const f=document.getElementById('runForm');
   document.getElementById('runNote').value='';
   if(mode==='quality'){
-    document.getElementById('runModalTitle').textContent=`Calidad · semana ${Math.min(rw,RUN.length)}`;
-    const plan=run||RUN[RUN.length-1];
-    runReps=plan.reps.map(r=>({...r,pace:r.pace===undefined?plan.pace:r.pace}));
-    f.innerHTML=`<div class="muted small">${plan.t}</div><div class="small muted" style="margin-top:6px">Escribe el tiempo de cada serie: los dos puntos se ponen solos (2:30). En las series por tiempo, escribe la distancia en metros o km.</div><div class="reps" id="repRows"></div><div class="repbtns"><button class="btn secondary" id="addRep">+ Serie</button><button class="btn secondary" id="delRep">− Serie</button></div><div class="runsum" id="repSum"></div>`;
-    drawReps();
-    document.getElementById('addRep').onclick=()=>{runReps.push({...runReps[runReps.length-1],val:''});drawReps()};
-    document.getElementById('delRep').onclick=()=>{if(runReps.length>1){runReps.pop();drawReps()}};
+    const c=cyc(state.week); runSess=c.test?null:c.k;
+    document.getElementById('runModalTitle').textContent=`Calidad · ciclo ${state.block} · S${state.week}`;
+    const repsUI=txt=>`<div class="small muted" style="margin-top:6px">${txt}</div><div class="reps" id="repRows"></div><div class="repbtns"><button class="btn secondary" id="addRep">+ Serie</button><button class="btn secondary" id="delRep">− Serie</button></div><div class="runsum" id="repSum"></div>`;
+    const wire=()=>{drawReps();document.getElementById('addRep').onclick=()=>{runReps.push({...runReps[runReps.length-1],val:''});drawReps()};document.getElementById('delRep').onclick=()=>{if(runReps.length>1){runReps.pop();drawReps()}}};
+    if(c.test){
+      f.innerHTML=`<div class="muted small">${c.base}. Con la descarga de fuerza estás fresco: buen momento para medirte.</div><div class="repbtns" id="testOpts"><button class="btn secondary" data-t="test3k">Test 3K</button><button class="btn secondary" data-t="test5k">Test 5K</button><button class="btn secondary" data-t="rectas">Rodaje + rectas</button></div><div id="testBody"></div>`;
+      f.querySelectorAll('#testOpts button').forEach(b=>b.onclick=()=>{
+        runSess=b.dataset.t; f.querySelectorAll('#testOpts button').forEach(x=>x.classList.toggle('good',x===b));
+        const tb=document.getElementById('testBody');
+        if(runSess==='rectas'){runReps=[];tb.innerHTML=`<div class="two"><div><label for="easyMin">Duración (min)</label><input class="field" id="easyMin" type="text" inputmode="decimal" placeholder="40" /></div><div><label for="easyKm">Distancia (km)</label><input class="field" id="easyKm" type="text" inputmode="decimal" placeholder="7,5" /></div></div>`}
+        else{const m=runSess==='test3k'?3000:5000;runReps=[{m,pace:null,main:true}];tb.innerHTML=repsUI(`Escribe el tiempo total (21:30). ${refLine(runSess).replace('<br>','')}`);wire();document.getElementById('addRep').parentNode.classList.add('hidden')}
+      });
+    }else{
+      runReps=c.reps.map(r=>({...r,pace:c.pace,main:true}));
+      f.innerHTML=`<div class="muted small">${runText(c)}${refLine(c.k)}</div>`+repsUI('Escribe el tiempo de cada serie: los dos puntos se ponen solos (2:30). En las series por tiempo, escribe la distancia en metros o km.');
+      wire();
+    }
   }else if(mode==='easy'){
     document.getElementById('runModalTitle').textContent='Rodaje';
-    f.innerHTML=`<div class="muted small">${run?run.s:'Rodaje suave'}</div><div class="two"><div><label for="easyMin">Duración (min)</label><input class="field" id="easyMin" type="text" inputmode="decimal" placeholder="55" /></div><div><label for="easyKm">Distancia (km)</label><input class="field" id="easyKm" type="text" inputmode="decimal" placeholder="10,5" /></div></div><div class="runsum" id="easySum">Ritmo medio: —</div>`;
+    f.innerHTML=`<div class="muted small">Sábado · ${cyc(state.week).s}</div><div class="two"><div><label for="easyMin">Duración (min)</label><input class="field" id="easyMin" type="text" inputmode="decimal" placeholder="55" /></div><div><label for="easyKm">Distancia (km)</label><input class="field" id="easyKm" type="text" inputmode="decimal" placeholder="10,5" /></div></div><div class="runsum" id="easySum">Ritmo medio: —</div>`;
     const upd=()=>{const mi=parseFloat(String(document.getElementById('easyMin').value).replace(',','.')),km=parseFloat(String(document.getElementById('easyKm').value).replace(',','.'));document.getElementById('easySum').textContent=mi>0&&km>0?`Ritmo medio: ${fmtPace(mi*60/km)}/km`:'Ritmo medio: —'};
     document.getElementById('easyMin').oninput=upd;document.getElementById('easyKm').oninput=upd;
   }else{
@@ -406,28 +456,35 @@ function repPace(r){const v=r.m?parseTime(r.val):parseDist(r.val);if(v==null)ret
 function drawReps(){
   document.getElementById('repRows').innerHTML=runReps.map((r,i)=>{
     const hint=r.m&&r.pace?`${fmtSec(r.pace[0]*r.m/1000)}–${fmtSec(r.pace[1]*r.m/1000)}`:r.sec&&r.pace?`${Math.round(r.sec/r.pace[1]*1000)}–${Math.round(r.sec/r.pace[0]*1000)} m`:'';
-    return `<div class="rep"><div class="lbl">Serie ${i+1} · ${repLabel(r)}${hint?`<small>objetivo ${hint}</small>`:''}</div><input class="field" id="rep${i}" type="text" inputmode="decimal" placeholder="${r.m?'2:30':'metros'}" value="${r.val||''}" aria-label="Serie ${i+1}" /><div class="pace" id="pace${i}"></div></div>`}).join('');
+    return `<div class="rep"><div class="lbl">Serie ${i+1} · ${repLabel(r)}${hint?`<small>objetivo ${hint}</small>`:''}</div><input class="field" id="rep${i}" type="text" inputmode="decimal" placeholder="${r.m?(r.m>=3000?'21:30':'2:30'):'metros'}" value="${r.val||''}" aria-label="Serie ${i+1}" /><div class="pace" id="pace${i}"></div></div>`}).join('');
   runReps.forEach((r,i)=>{const el=document.getElementById('rep'+i);el.oninput=()=>{if(r.m){const d=el.value.replace(/\D/g,'').slice(0,5);el.value=d.length>2?d.slice(0,-2).replace(/^0+(?=\d)/,'')+':'+d.slice(-2):d}r.val=el.value;updRep(i);updSum()};el.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();const n=document.getElementById('rep'+(i+1));if(n)n.focus();else el.blur()}};updRep(i)});
   updSum();
 }
 function updRep(i){const r=runReps[i],p=repPace(r),el=document.getElementById('pace'+i);el.className='pace '+paceClass(p,r.pace);el.textContent=p?fmtPace(p)+'/km':''}
 function updSum(){
   const done=runReps.map(r=>({r,p:repPace(r)})).filter(x=>x.p);
-  const main=done.filter(x=>x.r.pace);
+  const main=done.filter(x=>x.r.main);
   if(!done.length){document.getElementById('repSum').textContent='Ritmo medio: —';return}
   const km=main.reduce((a,x)=>a+(x.r.m||x.r.sec/x.p*1000)/1000,0), sec=main.reduce((a,x)=>a+(x.r.m?parseTime(x.r.val):x.r.sec),0);
   const inRange=main.filter(x=>paceClass(x.p,x.r.pace)==='okp').length;
-  document.getElementById('repSum').innerHTML=main.length?`Ritmo medio: <b>${fmtPace(sec/km)}/km</b> · ${inRange} de ${main.length} en ritmo`:`${done.length} series registradas`;
+  document.getElementById('repSum').innerHTML=main.length?`Ritmo medio: <b>${fmtPace(sec/km)}/km</b>${main.some(x=>x.r.pace)?` · ${inRange} de ${main.length} en ritmo`:''}`:`${done.length} series registradas`;
 }
 function saveRunForm(){
-  const note=document.getElementById('runNote').value.trim(); const rw=Math.min(state.runWeek,RUN.length+1); let log;
+  const note=document.getElementById('runNote').value.trim(); let log;
   if(runMode==='quality'){
-    const reps=runReps.map(r=>({m:r.m||Math.round(parseDist(r.val)||0)||null,sec:r.m?parseTime(r.val):r.sec,main:!!r.pace,label:repLabel(r)})).filter(r=>r.m&&r.sec);
-    if(!reps.length)return notify('Escribe al menos una serie.');
+    if(!runSess)return notify('Elige test 3K, test 5K o rodaje + rectas.');
+    if(runSess==='rectas'){
+      const mi=parseFloat(String(document.getElementById('easyMin').value).replace(',','.')),km=parseFloat(String(document.getElementById('easyKm').value).replace(',','.'));
+      if(!(mi>0))return notify('Escribe la duración.');
+      log={type:'Calidad',sess:'rectas',minutes:mi,km:km>0?km:'',description:`Rodaje ${fmtKg(mi)}' + 6 rectas`+(km>0?` · ${fmtKg(km)} km · ${fmtPace(mi*60/km)}/km`:'')};
+    }else{
+    const reps=runReps.map(r=>({m:r.m||Math.round(parseDist(r.val)||0)||null,sec:r.m?parseTime(r.val):r.sec,main:!!r.main,label:repLabel(r)})).filter(r=>r.m&&r.sec);
+    if(!reps.length)return notify(/^test/.test(runSess)?'Escribe el tiempo del test.':'Escribe al menos una serie.');
     const main=reps.filter(r=>r.main), km=main.reduce((a,r)=>a+r.m/1000,0), sec=main.reduce((a,r)=>a+r.sec,0);
-    const plan=(state.runWeek<=RUN.length?RUN[state.runWeek-1]:RUN[RUN.length-1]).t.split(' @')[0];
+    const plan=/^test/.test(runSess)?SESS[runSess]:cyc(state.week).base;
     const desc=`${plan} · `+reps.map(r=>r.label.endsWith("'")?`${fmtKg(Math.round(r.m)/1000)} km`:fmtSec(r.sec)).join(' · ')+(km?` · media <b>${fmtPace(sec/km)}/km</b>`:'');
-    log={type:'Calidad',reps,km:+(reps.reduce((a,r)=>a+r.m,0)/1000).toFixed(2),description:desc};
+    log={type:'Calidad',sess:runSess,reps,km:+(reps.reduce((a,r)=>a+r.m,0)/1000).toFixed(2),description:desc};
+    }
   }else if(runMode==='easy'){
     const mi=parseFloat(String(document.getElementById('easyMin').value).replace(',','.')),km=parseFloat(String(document.getElementById('easyKm').value).replace(',','.'));
     if(!(mi>0))return notify('Escribe la duración.');
@@ -437,7 +494,7 @@ function saveRunForm(){
     log={type:document.getElementById('otherType').value,minutes:mi,km,description:document.getElementById('otherDesc').value};
   }
   if(note)log.description+=` · <i>${note.replace(/</g,'&lt;')}</i>`;
-  state.runLogs.push({date:new Date().toISOString(),week:rw,...log});save();
+  state.runLogs.push({date:new Date().toISOString(),cycle:state.block,week:state.week,...log});save();
   document.getElementById('runModal').classList.remove('show');renderRunning();renderHistory();renderCharts();notify('Sesión guardada.');
 }
 document.getElementById('logQuality').onclick=()=>openRunModal('quality');
@@ -466,7 +523,7 @@ function renderHistory(){
     html+='</div>';
   });
   if(state.runLogs.length){
-    html+=`<div class="hweek"><div class="hweekhead"><span class="pill">RUNNING</span></div><div class="hday">`+[...state.runLogs].sort((a,b)=>b.date.localeCompare(a.date)).map(x=>`<div class="hrow hitem"><div><b>${x.type||'Sesión'}</b> <span class="small muted">${fmt(x.date)}${x.week?` · semana ${x.week}`:''}</span><br><span class="small">${x.description||''}${x.km?` · ${x.km} km`:''}${x.minutes?` · ${x.minutes} min`:''}</span></div><button class="delbtn" onclick="deleteLog('run','${x.date}')">Eliminar</button></div>`).join('')+'</div></div>';
+    html+=`<div class="hweek"><div class="hweekhead"><span class="pill">RUNNING</span></div><div class="hday">`+[...state.runLogs].sort((a,b)=>b.date.localeCompare(a.date)).map(x=>`<div class="hrow hitem"><div><b>${x.type||'Sesión'}</b> <span class="small muted">${fmt(x.date)}${x.cycle?` · ciclo ${x.cycle} S${x.week}`:x.week?` · plan 10K S${x.week}`:''}</span><br><span class="small">${x.description||''}${x.km?` · ${x.km} km`:''}${x.minutes?` · ${x.minutes} min`:''}</span></div><button class="delbtn" onclick="deleteLog('run','${x.date}')">Eliminar</button></div>`).join('')+'</div></div>';
   }
   if(state.legacyLogs.length){
     html+=`<details class="legacy hweek"><summary>Programa anterior (bloques de 4 semanas) · ${state.legacyLogs.length} registros</summary><div class="hday">`+[...state.legacyLogs].sort((a,b)=>b.date.localeCompare(a.date)).map(x=>historyRow({...x,note:`Bloque ${x.block}, semana ${x.week} · ${fmt(x.date)}${x.note?' · '+x.note:''}`},'legacy')).join('')+'</div></details>';
@@ -496,10 +553,10 @@ function renderUpcoming(){
   document.querySelectorAll('#horizonBtns .btn').forEach(b=>b.classList.toggle('on',+b.dataset.n===horizon));
   const fmtD=d=>d==null?'':d>0?`<span class="delta up">+${fmtKg(d)}</span>`:d<0?`<span class="delta down">${fmtKg(d)}</span>`:`<span class="delta same">=</span>`;
   document.getElementById('upcomingList').innerHTML=projectWeeks(horizon).map((wk,i)=>{
-    const run=wk.rw<=RUN.length?RUN[wk.rw-1]:null;
+    const c=cyc(wk.week);
     return `<div class="card uweek"><div class="uhead"><h2>Bloque ${wk.block} · Semana ${wk.week}</h2><span class="pill">${i===0?'ESTA SEMANA · ':''}${NAMES[wk.week-1]}</span></div>`+
     DAYS.map(day=>`<div class="uday"><b>${day}</b>`+Object.entries(EX).filter(([id,e])=>e.day===day&&wk.ex[id]).map(([id,e])=>{const x=wk.ex[id];const sets=isDeload(wk.week)?e.deloadSets:e.sets;return `<div class="urow"><span>${e.name} <span class="small muted">${sets}</span>${x.done?` <span class="small ${x.done.completed==='yes'?'ok':'warntext'}">✓ ${x.done.completed==='yes'?'hecho':'incompleto'}</span>`:''}${x.bo!=null?`<br><span class="small muted">+ 1×6 a ${fmtKg(x.bo)}</span>`:''}</span><span class="w">${fmtKg(x.done?x.done.weight:x.target)} <span class="small muted">${e.unit}</span>${fmtD(x.delta)}</span></div>`}).join('')+'</div>').join('')+
-    `<div class="uday"><b>Running · ${run?'semana '+wk.rw+' del plan 10K':'plan 10K terminado'}</b>${run?`<div class="urow"><span>Martes</span><span class="small" style="text-align:right">${run.t}</span></div><div class="urow"><span>Sábado</span><span class="small" style="text-align:right">${run.s}</span></div>`:''}</div></div>`;
+    `<div class="uday"><b>Running · ciclo ${wk.block} · semana ${wk.week}</b><div class="urow"><span>Martes</span><span class="small" style="text-align:right">${runText(c)}</span></div><div class="urow"><span>Sábado</span><span class="small" style="text-align:right">${c.s}</span></div></div></div>`;
   }).join('');
 }
 document.querySelectorAll('#horizonBtns .btn').forEach(b=>b.onclick=()=>{horizon=+b.dataset.n;renderUpcoming()});
@@ -557,11 +614,18 @@ function renderCharts(){
       if(pts.length)jobs.push([id,[...pts,...proj],opt]);
     });
   });
-  // running: ritmo medio de las sesiones de calidad (arriba = más rápido)
-  const q=state.runLogs.filter(x=>x.type==='Calidad'&&x.reps&&x.reps.some(r=>r.main)).sort((a,b)=>a.date.localeCompare(b.date)).map(x=>{const m=x.reps.filter(r=>r.main);const km=m.reduce((a,r)=>a+r.m/1000,0),sec=m.reduce((a,r)=>a+r.sec,0);return {v:sec/km,ok:true,lab:`semana ${x.week||'?'}`,date:x.date}});
-  const ropt={fmt:v=>fmtPace(v),unit:'/km',minSpan:10,invert:true,aria:'Ritmo medio de las sesiones de calidad'};
-  html+=`<div class="daylabel">Running</div><div class="chartcard" data-id="run"><h3>Calidad · ritmo medio</h3>`+(q.length?`<div class="now">${fmtPace(q[q.length-1].v)} <span>/km</span></div><div class="chg">Mejor: ${fmtPace(Math.min(...q.map(p=>p.v)))}/km · ${q.length} sesiones</div>${lineChart(q,[],ropt)}`:`<div class="empty">Registra una sesión de calidad<br>para ver tu ritmo aquí.</div>`)+'</div>';
-  if(q.length)jobs.push(['run',q,ropt]);
+  // running: una gráfica por distancia (arriba = más rápido), comparando ciclo con ciclo
+  html+=`<div class="daylabel">Running · ritmo por distancia</div>`;
+  Object.entries(SESS).forEach(([k,name])=>{
+    const pts=runSeries(k), c=CYCLE.find(x=>x.k===k), proj=[];
+    if(c&&pts.length){const w=CYCLE.indexOf(c)+1;if(w>=state.week&&!pts.some(p=>p.cycle===state.block))proj.push({v:(c.pace[0]+c.pace[1])/2,proj:true,lab:`Ciclo ${state.block} · S${w} · objetivo`})}
+    const opt={fmt:v=>fmtPace(v),unit:'/km',minSpan:10,invert:true,aria:`Ritmo en ${name}`};
+    let chg='';
+    if(pts.length){const p=pts[pts.length-1],prev=[...pts].reverse().find(q=>q.cycle<p.cycle),best=Math.min(...pts.map(q=>q.v)),d=prev?Math.round(p.v-prev.v):null;
+      chg=(d!=null?(d<0?`<span class="ok">${-d} s/km más rápido</span>`:d>0?`<span class="warntext">${d} s/km más lento</span>`:'Igual')+` que ${prev.cycle?'el ciclo '+prev.cycle:'el plan 10K'} · `:'')+`mejor ${fmtPace(best)}/km · ${pts.length} ${pts.length===1?'sesión':'sesiones'}`}
+    html+=`<div class="chartcard" data-id="run-${k}"><h3>${name}</h3>`+(pts.length?`<div class="now">${fmtPace(pts[pts.length-1].v)} <span>/km</span></div><div class="chg">${chg}</div>${lineChart(pts,proj,opt)}`:`<div class="empty">Aún sin registros.<br>Aparecerá al registrar el primero.</div>`)+'</div>';
+    if(pts.length)jobs.push(['run-'+k,[...pts,...proj],opt]);
+  });
   box.innerHTML=html+'</div>';
   jobs.forEach(([id,all,opt])=>attachTip(box.querySelector(`.chartcard[data-id="${id}"]`),all,opt));
 }
@@ -597,12 +661,14 @@ function renderHow(){
   <p class="muted small">Accesorios: descanso 60–90". Potencia: justo después de la serie pesada (20–30" como mucho entre ambas).</p>
   <h3>Running</h3>
   <ul>
-    <li>El plan 10K avanza una semana cada vez que pulsas "Avanzar semana".</li>
+    <li><b>Ciclo de 6 semanas alineado con el bloque de fuerza:</b> la semana de carrera es la misma que la de fuerza y avanza con "Avanzar semana". Se repite igual cada bloque (mismas series, recuperaciones y terreno) para poder comparar.</li>
+    <li><b>Martes:</b> S1 12×400 m · S2 5×1 km · S3 8×600 m · S4 2×12' umbral · S5 6×800 m controlado (semana fuerte) · S6 test 3K/5K o rodaje + 6 rectas (descarga). <b>Sábado:</b> rodaje suave.</li>
     <li>En las series, el ritmo sale en <span class="ok">verde</span> si estás en ritmo, en <span style="color:var(--accent)">azul</span> si vas más de 3 s/km más rápido y en <span class="warntext">amarillo</span> si vas más de 2 s/km más lento.</li>
     <li>El ritmo medio de la sesión solo cuenta las series principales (no los 200 m alegres ni los strides).</li>
   </ul>
   <h3>Progreso</h3>
-  <p>Las gráficas muestran tus pesos sesión a sesión, incluidos los del programa anterior. La línea discontinua es lo que te queda del bloque actual.</p>`;
+  <p>Las gráficas muestran tus pesos sesión a sesión, incluidos los del programa anterior. La línea discontinua es lo que te queda del bloque actual.</p>
+  <p>En running hay una gráfica por distancia con el ritmo medio de las series (arriba = más rápido) y la comparación con el ciclo anterior. Las sesiones de octubre del plan 10K (800, 1 km y 2×12') también aparecen.</p>`;
 }
 document.getElementById('howBtn').onclick=()=>{renderHow();document.getElementById('howModal').classList.add('show')};
 document.getElementById('closeHow').onclick=()=>document.getElementById('howModal').classList.remove('show');
@@ -621,7 +687,7 @@ function parseSegments(text){
   return seg;
 }
 document.getElementById('readScreenshot').onclick=async()=>{const f=document.getElementById('runImage').files[0];if(!f)return notify('Selecciona una captura.');if(!window.Tesseract)return notify('No se ha podido cargar el lector OCR. Puedes añadir la sesión manualmente.');const st=document.getElementById('ocrStatus');st.textContent='Leyendo captura…';try{const r=await Tesseract.recognize(f,'eng',{logger:m=>{if(m.status==='recognizing text')st.textContent=`Leyendo captura… ${Math.round((m.progress||0)*100)}%`}});const text=r.data.text;document.getElementById('ocrText').textContent=text;lastSegments=parseSegments(text);document.getElementById('segments').innerHTML=lastSegments.length?lastSegments.map((s,i)=>`<div class="seg"><span>${i+1}. ${s.distance}</span><span>${s.time}</span><span>${s.pace}</span></div>`).join(''):'<div class="warntext small">No pude separar segmentos automáticamente. Puedes guardar el texto o registrar manualmente.</div>';document.getElementById('ocrResults').classList.remove('hidden');st.textContent='Lectura terminada.'}catch(e){st.textContent='No se pudo leer la captura. Usa “Añadir manual”.'}};
-document.getElementById('saveRunOcr').onclick=()=>{const desc=lastSegments.length?lastSegments.map((s,i)=>`${i+1}) ${s.distance} · ${s.time} · ${s.pace}`).join(' | '):document.getElementById('ocrText').textContent.slice(0,1000);state.runLogs.push({date:new Date().toISOString(),week:state.runWeek,type:'Captura',description:desc,segments:lastSegments});save();renderRunning();renderHistory();renderCharts();notify('Sesión guardada.');};
+document.getElementById('saveRunOcr').onclick=()=>{const desc=lastSegments.length?lastSegments.map((s,i)=>`${i+1}) ${s.distance} · ${s.time} · ${s.pace}`).join(' | '):document.getElementById('ocrText').textContent.slice(0,1000);state.runLogs.push({date:new Date().toISOString(),cycle:state.block,week:state.week,type:'Captura',description:desc,segments:lastSegments});save();renderRunning();renderHistory();renderCharts();notify('Sesión guardada.');};
 document.getElementById('exportData').onclick=()=>{document.getElementById('exportText').value=JSON.stringify(state,null,2);document.getElementById('exportModal').classList.add('show')};
 document.getElementById('closeExport').onclick=()=>document.getElementById('exportModal').classList.remove('show');
 document.getElementById('downloadExport').onclick=()=>{try{const blob=new Blob([document.getElementById('exportText').value],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='training-block-backup-'+new Date().toISOString().slice(0,10)+'.json';document.body.appendChild(a);a.click();a.remove()}catch(e){notify('No se pudo descargar: usa Copiar.')}};
