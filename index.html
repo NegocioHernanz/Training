@@ -138,6 +138,7 @@
   <button class="btn good" id="saveRunForm" style="width:100%;margin-top:14px">Guardar sesión</button>
 </div></div>
 
+<div class="modal" id="varModal"><div class="sheet"><button class="close" onclick="document.getElementById('varModal').classList.remove('show')">×</button><h2>Variante del bloque</h2><div id="varBody"></div></div></div>
 <div class="modal" id="howModal"><div class="sheet how"><button class="close" id="closeHow">×</button><h2>Cómo funciona</h2><div id="howBody"></div></div></div>
 <div class="modal" id="confirmModal"><div class="sheet"><h2 id="confirmText" style="font-size:18px">¿Seguro?</h2><div class="actions"><button class="btn secondary" id="confirmNo">Cancelar</button><button class="btn good" id="confirmYes">Confirmar</button></div></div></div>
 <div class="modal" id="exportModal"><div class="sheet"><button class="close" id="closeExport">×</button><h2>Exportar datos</h2><p class="muted small">Descarga la copia de seguridad o copia el JSON (por ejemplo, para pegármelo en el chat).</p><textarea class="field" id="exportText" readonly></textarea><div class="actions"><button class="btn good" id="downloadExport">Descargar archivo</button><button class="btn secondary" id="copyExport">Copiar</button></div></div></div>
@@ -160,6 +161,11 @@ const EX = {
   deadlift:{restSec:[180,240],name:'Peso muerto',day:FRI,unit:'kg',sets:'4×3',deloadSets:'3×3',round:2.5,pattern:[2.5,2.5,2.5,2.5],blockStep:2.5,deload:0.86,seed:130,rest:"3–4'",power:'Kettlebell swing · 4–5'},
   pullup:{restSec:[150,180],name:'Dominadas lastradas',day:FRI,unit:'kg lastre',sets:'4×3',deloadSets:'3×3',round:2.5,pattern:[2.5,0,2.5,0],blockStep:2.5,deload:0.45,seed:17.5,rest:"2:30–3'",power:'Dominadas sin lastre · 3 explosivas'},
   pausebench:{restSec:[120,120],name:'Press banca DB con pausa',day:FRI,unit:'kg c/u',sets:'3×5',round:2,pattern:[0,2,2,0],blockStep:2,start2:30,noDeload:true,isNew:true,rest:"2'",note:'1" de pausa con las mancuernas en el pecho.'}
+};
+// Rotación de accesorios: una variante fija por bloque (B1 = opción 1, B2 = opción 2, B3 = opción 3, B4 vuelve a la 1). Historial y progresión separados por variante.
+const VAR = {
+  frontsq:[{k:'front'},{k:'pausesq',name:'Sentadilla con pausa',note:'2" de pausa abajo, sin rebote. Te sobran 2–3 reps.'},{k:'bulgara',name:'Sentadilla búlgara pesada',unit:'kg total',note:'3×5 por pierna. Peso total (barra o suma de mancuernas). Carga mucho antes del martes de calidad: si las series del martes se resienten, avísame.'}],
+  pausebench:[{k:'pause'},{k:'incline',name:'Press inclinado DB',note:'Banco a 30°. Baja controlado.'},{k:'closegrip',name:'Press banca barra agarre cerrado',unit:'kg',round:2.5,pattern:[0,2.5,2.5,0],blockStep:2.5,note:'Agarre a la anchura de los hombros, codos cerca del cuerpo.'}]
 };
 const EXTRA = {
   [MON]:['Tríceps tras nuca · 3×10','Elevaciones laterales · 3×10'],
@@ -190,7 +196,13 @@ const SESS={r400:'400 m',r600:'600 m',r800:'800 m',r1000:'1 km',umbral:"Umbral 2
 const cyc=w=>CYCLE[Math.min(Math.max(w,1),CYCLE.length)-1];
 const runText=c=>c.pace?`${c.base} @ ${fmtPace(c.pace[0])}–${fmtPace(c.pace[1])}/km`:c.base;
 const KEY='trainingBlockV3', OLDKEY='trainingBlockV1';
-const fresh=()=>({version:3,block:1,week:2,runWeek:4,logs:[],runLogs:[],legacyLogs:[],drafts:{},acc:{}});
+const fresh=()=>({version:3,block:1,week:2,runWeek:4,logs:[],runLogs:[],legacyLogs:[],drafts:{},acc:{},vsel:{},vstart:{}});
+// Variante de cada bloque: la elegida a mano o la que toca por la rueda
+function varIdx(id,b=state.block){const s=state.vsel&&state.vsel[b+'-'+id];return s!=null?s:(b-1)%VAR[id].length}
+function varKey(id,b=state.block){return VAR[id]?VAR[id][varIdx(id,b)].k:null}
+const vkeyOf=x=>VAR[x.exercise]?(x.v||VAR[x.exercise][0].k):null; // registros sin variante = la original
+function exv(id,b=state.block,vk){const e=EX[id];if(!VAR[id])return e;const k=vk||varKey(id,b);const v=VAR[id].find(x=>x.k===k)||VAR[id][0];return {...e,...v,variant:v.k,vi:VAR[id].indexOf(v)}}
+const exOfLog=x=>EX[x.exercise]?exv(x.exercise,x.block,vkeyOf(x)):null;
 
 function notify(msg){const t=document.getElementById('toast');t.textContent=msg;t.classList.remove('hidden');clearTimeout(notify._t);notify._t=setTimeout(()=>t.classList.add('hidden'),2600)}
 function askConfirm(msg){return new Promise(res=>{const m=document.getElementById('confirmModal');document.getElementById('confirmText').textContent=msg;m.classList.add('show');const done=v=>{m.classList.remove('show');document.getElementById('confirmYes').onclick=null;document.getElementById('confirmNo').onclick=null;res(v)};document.getElementById('confirmYes').onclick=()=>done(true);document.getElementById('confirmNo').onclick=()=>done(false)})}
@@ -216,27 +228,31 @@ function roundTo(v,step){return Math.round(v/step)*step}
 function fmtKg(v){return Number.isInteger(v)?String(v):String(v).replace('.',',')}
 const isDeload=w=>w===DELOAD;
 const activeIn=(id,w)=>!(isDeload(w)&&EX[id].noDeload)&&!(state.block===1&&w===1&&EX[id].isNew); // S1 del bloque 1 = semana de transición desde el programa anterior
-function lastLog(id,b,w){for(let i=state.logs.length-1;i>=0;i--){const x=state.logs[i];if(x.exercise===id&&x.block===b&&x.week===w)return x}return null}
+function lastLog(id,b,w){const vk=VAR[id]?varKey(id,b):null;for(let i=state.logs.length-1;i>=0;i--){const x=state.logs[i];if(x.exercise===id&&x.block===b&&x.week===w&&(!vk||vkeyOf(x)===vk))return x}return null}
 function currentLog(id){return lastLog(id,state.block,state.week)}
 
 function targetFor(id,b=state.block,w=state.week){
-  const ex=EX[id];
+  const ex=exv(id,b), V=!!VAR[id];
   if(isDeload(w)){
     if(ex.noDeload) return null;
     let base=null; for(let k=5;k>=1;k--){const l=lastLog(id,b,k);if(l&&(base==null||l.weight>base))base=l.weight} // sobre el peso más alto que moviste en el bloque
     if(base==null) base=targetFor(id,b,5);
     return roundTo(base*ex.deload,ex.round);
   }
+  if(V){const vs=state.vstart&&state.vstart[`${id}:${ex.variant}:${b}`];if(vs&&w<=vs.week)return vs.w} // variante nueva: peso inicial que eliges tú
   if(w===1){
-    if(b===1) return ex.seed??ex.start2;
-    const s2=lastLog(id,b-1,2), s5=lastLog(id,b-1,5);
-    const base=s2?s2.weight:targetFor(id,b-1,2);
+    let pb=b-1;
+    if(V){pb=null;for(let k=b-1;k>=1;k--)if(varKey(id,k)===ex.variant){pb=k;break}if(pb==null)return b===1&&ex.vi===0?(ex.seed??ex.start2):null} // retoma el último bloque con esta variante
+    else if(b===1) return ex.seed??ex.start2;
+    const s2=lastLog(id,pb,2), s5=lastLog(id,pb,5);
+    const base=s2?s2.weight:targetFor(id,pb,2);
+    if(base==null) return null;
     const strongDone=s5?failKind(s5)!=='fallo':true; // completar la semana fuerte o quedarse a 1–2 reps vale
     // si en el bloque anterior hubo bajada del −10 % (2 fallos seguidos con el mismo peso), el bloque nuevo no sube
-    let reset=false; for(let k=3;k<=5;k++){const a=lastLog(id,b-1,k-1),c=lastLog(id,b-1,k);if(a&&c&&a.completed==='no'&&c.weight<a.weight)reset=true}
+    let reset=false; for(let k=3;k<=5;k++){const a=lastLog(id,pb,k-1),c=lastLog(id,pb,k);if(a&&c&&a.completed==='no'&&c.weight<a.weight)reset=true}
     return roundTo(base+(strongDone&&!reset?ex.blockStep:0),ex.round);
   }
-  if(b===1&&w===2&&ex.start2!=null) return ex.start2;
+  if(b===1&&w===2&&ex.start2!=null&&!(V&&ex.vi>0)) return ex.start2;
   const prev=lastLog(id,b,w-1);
   if(!prev){const t=targetFor(id,b,w-1);return t==null?null:roundTo(t+ex.pattern[w-2],ex.round)}
   if(prev.completed==='no'){
@@ -256,7 +272,7 @@ function failCount(){if(isDeload(state.week))return 0;return Object.keys(EX).fil
 
 const parseSets=str=>{const m=/(\d+)×(\d+)/.exec(str||'');return m?{n:+m[1],r:+m[2]}:{n:3,r:3}};
 const plannedSets=id=>parseSets(isDeload(state.week)?EX[id].deloadSets:EX[id].sets);
-const skey=id=>`${state.block}-${state.week}-${id}`;
+const skey=id=>`${state.block}-${state.week}-${id}`+(VAR[id]&&varKey(id)!==VAR[id][0].k?'-'+varKey(id):''); // la variante original conserva la clave antigua
 let selDay=null;
 const optionalNow=id=>state.block===1&&state.week===1&&EX[id].isNew; // semana de transición: los ejercicios nuevos se pueden hacer, pero no cuentan
 function getSets(id){
@@ -269,12 +285,14 @@ function getSets(id){
 function modeW(ws){const c={};ws.forEach(w=>c[w]=(c[w]||0)+1);return +Object.keys(c).sort((a,b)=>c[b]-c[a]||b-a)[0]}
 function commitSets(id,sets){
   const k=skey(id),prev=currentLog(id),{r}=plannedSets(id),done=sets.filter(x=>x.done);
-  state.logs=state.logs.filter(x=>!(x.exercise===id&&x.block===state.block&&x.week===state.week));
+  const vk=VAR[id]?varKey(id):null;
+  state.logs=state.logs.filter(x=>!(x.exercise===id&&x.block===state.block&&x.week===state.week&&(!vk||vkeyOf(x)===vk)));
   if(!done.length){state.drafts[k]=sets}
   else{
     delete state.drafts[k];
     const all=done.length===sets.length;
-    state.logs.push({date:prev?prev.date:new Date().toISOString(),block:state.block,week:state.week,exercise:id,weight:modeW(done.map(x=>x.w)),completed:all&&done.every(x=>x.r>=r)?'yes':'no',partial:!all,note:prev?prev.note||'':'',sets});
+    const log={date:prev?prev.date:new Date().toISOString(),block:state.block,week:state.week,exercise:id,weight:modeW(done.map(x=>x.w)),completed:all&&done.every(x=>x.r>=r)?'yes':'no',partial:!all,note:prev?prev.note||'':'',sets};
+    if(vk)log.v=vk; state.logs.push(log);
   }
   save();
 }
@@ -293,13 +311,16 @@ function renderStrength(){
   document.getElementById('failBanner').innerHTML=fails>=2?`<div class="banner"><p><b>${fails} ejercicios sin completar esta semana.</b> Si te notas cansado en general, adelanta la descarga.</p><button class="btn warn" id="earlyDeload">Adelantar descarga</button></div>`:'';
   const eb=document.getElementById('earlyDeload'); if(eb) eb.onclick=earlyDeload;
   const day=selDay; let html=`<div class="card day"><h2>${day}</h2><div class="exlist">`;
-  Object.entries(EX).filter(([id,e])=>e.day===day&&(activeIn(id,w)||optionalNow(id))).forEach(([id,e])=>{
-    const opt=!activeIn(id,w);
-    const t=targetFor(id),{n,r}=plannedSets(id),d=currentLog(id),sets=getSets(id),bo=backoffFor(id,t,w);
+  Object.entries(EX).filter(([id,e])=>e.day===day&&(activeIn(id,w)||optionalNow(id))).forEach(([id])=>{
+    const e=exv(id), opt=!activeIn(id,w);
+    const vline=VAR[id]?`<div class="sets"><span class="pill">Variante del bloque · ${e.vi+1}/${VAR[id].length}</span> <button class="btn link" onclick="openVar('${id}')">Cambiar</button><br>Bloque ${state.block+1}: ${exv(id,state.block+1).name}</div>`:'';
+    const t=targetFor(id);
+    if(t==null&&VAR[id]){html+=`<div class="exercise"><div class="exhead"><div><h3>${e.name}</h3><div class="small muted">Variante nueva · ${e.sets} · sin historial</div></div></div>${vline}<div class="sets">${e.note||''}</div><div class="sets">Haz series de aproximación y elige un peso con el que te sobren 2–3 reps en las 3 series. La app progresará desde ahí.</div><div class="actions"><input class="field" id="vstart-${id}" inputmode="decimal" placeholder="Peso (${e.unit})" aria-label="Peso inicial" /><button class="btn good" onclick="setVstart('${id}')">Empezar</button></div></div>`;return}
+    const{n,r}=plannedSets(id),d=currentLog(id),sets=getSets(id),bo=backoffFor(id,t,w);
     const ndone=sets.filter(x=>x.done).length;
     const stat=d&&!d.partial?(d.completed==='yes'?'<span class="exstat ok">✓ completado</span>':`<span class="exstat no">${failKind(d)==='casi'?'casi':'incompleto'} · ${repsOf(d).join('/')} reps</span>`):`<span class="exstat">${ndone}/${n}</span>`;
     html+=`<div class="exercise"><div class="exhead"><div><h3>${e.name}${opt?' <span class="small muted">· opcional esta semana</span>':''}</h3><div class="target">${fmtKg(t)} <span class="small">${e.unit}</span> <span class="small muted">· ${n}×${r}</span></div></div>${stat}</div>
-      <div class="sets">Descanso ${e.rest}${e.power?` · Potencia: ${e.power}`:''}</div>${e.note?`<div class="sets">${e.note}</div>`:''}
+      ${vline}<div class="sets">Descanso ${e.rest}${e.power?` · Potencia: ${e.power}`:''}</div>${e.note?`<div class="sets">${e.note}</div>`:''}
       <div class="sets2">`+sets.map((x,i)=>`<div class="setrow${x.done?' done':''}"><span class="sn">S${i+1}</span><input class="field" inputmode="decimal" aria-label="Peso serie ${i+1}" data-ex="${id}" data-i="${i}" data-f="w" value="${fmtKg(x.w)}" /><span class="x">×</span><input class="field" inputmode="numeric" aria-label="Repeticiones serie ${i+1}" data-ex="${id}" data-i="${i}" data-f="r" value="${x.r}" /><button class="chk" data-ex="${id}" data-i="${i}" aria-label="Serie ${i+1} hecha">✓</button></div>`).join('')+
       (bo!=null?(()=>{const b2=(state.drafts[skey(id)+'-bo'])||{w:bo,r:6,done:false};return `<div class="setrow bo${b2.done?' done':''}"><span class="sn">1×6</span><input class="field" inputmode="decimal" aria-label="Peso serie extra" data-ex="${id}" data-i="bo" data-f="w" value="${fmtKg(b2.w)}" /><span class="x">×</span><input class="field" inputmode="numeric" aria-label="Repeticiones serie extra" data-ex="${id}" data-i="bo" data-f="r" value="${b2.r}" /><button class="chk" data-ex="${id}" data-i="bo" aria-label="Serie extra hecha">✓</button></div>`})():'')+
       `</div><div class="exfoot"><span class="small muted">${d&&d.note?'📝 '+d.note.replace(/</g,'&lt;'):''}</span><button class="btn link" onclick="openLift('${id}')">Nota / borrar</button></div></div>`;
@@ -329,11 +350,18 @@ function onSetCheck(id,i){
   if(x.done){const last=sets.every(s=>s.done)&&backoffFor(id,targetFor(id),state.week)==null;startRest(e.name+(last?' · siguiente ejercicio':''),e.restSec[0],e.restSec[1])}
   renderAll();
 }
-window.openLift=function(id){activeExercise=id;const e=EX[id],d=currentLog(id);document.getElementById('modalTitle').textContent=e.name;document.getElementById('modalTarget').textContent=d?`Esta semana: ${fmtKg(d.weight)} ${e.unit} · ${d.completed==='yes'?'completado':d.partial?'en curso':'incompleto'}`:'Aún no has marcado ninguna serie esta semana.';document.getElementById('note').value=d?(d.note||''):'';document.getElementById('deleteLift').classList.toggle('hidden',!d);document.getElementById('logModal').classList.add('show')}
+window.setVstart=function(id){const v=num(document.getElementById('vstart-'+id).value);if(!(v>0))return notify('Escribe el peso.');state.vstart=state.vstart||{};state.vstart[`${id}:${varKey(id)}:${state.block}`]={w:roundTo(v,exv(id).round),week:state.week};save();renderAll()};
+window.openVar=function(id){
+  const cur=varIdx(id),def=(state.block-1)%VAR[id].length;
+  document.getElementById('varBody').innerHTML=`<p class="muted small">Se aplica a todo el bloque ${state.block}. Cada variante guarda su propio historial: si ya la usaste, retoma tu peso; si es nueva, eliges el peso el primer día.</p>`+VAR[id].map((v,i)=>`<button class="btn ${i===cur?'good':'secondary'}" style="width:100%;margin-top:8px" onclick="pickVar('${id}',${i})">${exv(id,state.block,v.k).name}${i===def?' · la que toca':''}</button>`).join('');
+  document.getElementById('varModal').classList.add('show');
+};
+window.pickVar=function(id,i){state.vsel=state.vsel||{};const k=state.block+'-'+id;if(i===(state.block-1)%VAR[id].length)delete state.vsel[k];else state.vsel[k]=i;save();document.getElementById('varModal').classList.remove('show');renderAll();notify('Variante: '+exv(id).name)};
+window.openLift=function(id){activeExercise=id;const e=exv(id),d=currentLog(id);document.getElementById('modalTitle').textContent=e.name;document.getElementById('modalTarget').textContent=d?`Esta semana: ${fmtKg(d.weight)} ${e.unit} · ${d.completed==='yes'?'completado':d.partial?'en curso':'incompleto'}`:'Aún no has marcado ninguna serie esta semana.';document.getElementById('note').value=d?(d.note||''):'';document.getElementById('deleteLift').classList.toggle('hidden',!d);document.getElementById('logModal').classList.add('show')}
 async function deleteLog(kind,date){
   const listName=kind==='run'?'runLogs':kind==='legacy'?'legacyLogs':'logs';
   const x=state[listName].find(r=>r.date===date); if(!x)return;
-  const label=kind==='run'?`la sesión de running del ${new Date(x.date).toLocaleDateString('es-ES')}`:`${EX[x.exercise]?EX[x.exercise].name:x.exercise} · ${fmtKg(x.weight)} kg (bloque ${x.block}, semana ${x.week}${kind==='legacy'?', programa anterior':''})`;
+  const label=kind==='run'?`la sesión de running del ${new Date(x.date).toLocaleDateString('es-ES')}`:`${exOfLog(x)?exOfLog(x).name:x.exercise} · ${fmtKg(x.weight)} kg (bloque ${x.block}, semana ${x.week}${kind==='legacy'?', programa anterior':''})`;
   if(!await askConfirm(`¿Eliminar ${label}?`))return;
   state[listName]=state[listName].filter(r=>r.date!==date); save(); renderAll(); notify('Registro eliminado.');
 }
@@ -503,7 +531,7 @@ document.getElementById('logOther').onclick=()=>openRunModal('other');
 document.getElementById('closeRun').onclick=()=>document.getElementById('runModal').classList.remove('show');
 document.getElementById('saveRunForm').onclick=saveRunForm;
 
-function historyRow(x,kind){const e=EX[x.exercise];const name=e?e.name:x.exercise;const unit=e?e.unit:'kg';return `<div class="hrow hitem"><div><span>${name}</span> · <b>${fmtKg(x.weight)}</b> <span class="small muted">${unit}</span>${x.completed==='yes'?' <span class="small ok">✓</span>':' <span class="small warntext">incompleto</span>'}${x.note?`<div class="small muted">${x.note}</div>`:''}</div><button class="delbtn" onclick="deleteLog('${kind}','${x.date}')">Eliminar</button></div>`}
+function historyRow(x,kind){const e=exOfLog(x);const name=e?e.name:x.exercise;const unit=e?e.unit:'kg';return `<div class="hrow hitem"><div><span>${name}</span> · <b>${fmtKg(x.weight)}</b> <span class="small muted">${unit}</span>${x.completed==='yes'?' <span class="small ok">✓</span>':' <span class="small warntext">incompleto</span>'}${x.note?`<div class="small muted">${x.note}</div>`:''}</div><button class="delbtn" onclick="deleteLog('${kind}','${x.date}')">Eliminar</button></div>`}
 function renderHistory(){
   const box=document.getElementById('historyList');
   if(!state.logs.length&&!state.runLogs.length&&!state.legacyLogs.length){box.innerHTML='<div class="muted">Aún no hay registros.</div>';return}
@@ -539,9 +567,9 @@ function projectWeeks(n){
       const wk={block:state.block,week:state.week,rw:state.runWeek,ex:{}};
       for(const id of Object.keys(EX)){
         if(!activeIn(id,state.week))continue;
-        const done=currentLog(id); const t=targetFor(id); const w=done?done.weight:t;
-        wk.ex[id]={target:t,done,bo:backoffFor(id,w,state.week),delta:prev[id]==null?null:w-prev[id]}; prev[id]=w;
-        if(!done) state.logs.push({date:'9999-'+String(i).padStart(3,'0'),block:state.block,week:state.week,exercise:id,weight:t,completed:'yes'});
+        const done=currentLog(id); const t=targetFor(id); const w=done?done.weight:t; const pk=id+(VAR[id]?':'+varKey(id):'');
+        wk.ex[id]={target:t,done,bo:backoffFor(id,w,state.week),delta:prev[pk]==null||w==null?null:w-prev[pk],name:exv(id).name,unit:exv(id).unit}; if(w!=null)prev[pk]=w;
+        if(!done&&t!=null) state.logs.push({date:'9999-'+String(i).padStart(3,'0'),block:state.block,week:state.week,exercise:id,weight:t,completed:'yes',...(VAR[id]?{v:varKey(id)}:{})});
       }
       out.push(wk);
       if(state.week===WEEKS){state.week=1;state.block+=1}else state.week+=1; state.runWeek+=1;
@@ -555,22 +583,22 @@ function renderUpcoming(){
   document.getElementById('upcomingList').innerHTML=projectWeeks(horizon).map((wk,i)=>{
     const c=cyc(wk.week);
     return `<div class="card uweek"><div class="uhead"><h2>Bloque ${wk.block} · Semana ${wk.week}</h2><span class="pill">${i===0?'ESTA SEMANA · ':''}${NAMES[wk.week-1]}</span></div>`+
-    DAYS.map(day=>`<div class="uday"><b>${day}</b>`+Object.entries(EX).filter(([id,e])=>e.day===day&&wk.ex[id]).map(([id,e])=>{const x=wk.ex[id];const sets=isDeload(wk.week)?e.deloadSets:e.sets;return `<div class="urow"><span>${e.name} <span class="small muted">${sets}</span>${x.done?` <span class="small ${x.done.completed==='yes'?'ok':'warntext'}">✓ ${x.done.completed==='yes'?'hecho':'incompleto'}</span>`:''}${x.bo!=null?`<br><span class="small muted">+ 1×6 a ${fmtKg(x.bo)}</span>`:''}</span><span class="w">${fmtKg(x.done?x.done.weight:x.target)} <span class="small muted">${e.unit}</span>${fmtD(x.delta)}</span></div>`}).join('')+'</div>').join('')+
+    DAYS.map(day=>`<div class="uday"><b>${day}</b>`+Object.entries(EX).filter(([id,e])=>e.day===day&&wk.ex[id]).map(([id,e])=>{const x=wk.ex[id];const sets=isDeload(wk.week)?e.deloadSets:e.sets;return `<div class="urow"><span>${x.name} <span class="small muted">${sets}</span>${x.done?` <span class="small ${x.done.completed==='yes'?'ok':'warntext'}">✓ ${x.done.completed==='yes'?'hecho':'incompleto'}</span>`:''}${x.bo!=null?`<br><span class="small muted">+ 1×6 a ${fmtKg(x.bo)}</span>`:''}</span><span class="w">${x.done||x.target!=null?`${fmtKg(x.done?x.done.weight:x.target)} <span class="small muted">${x.unit}</span>${fmtD(x.delta)}`:'<span class="small muted">variante nueva · eliges peso</span>'}</span></div>`}).join('')+'</div>').join('')+
     `<div class="uday"><b>Running · ciclo ${wk.block} · semana ${wk.week}</b><div class="urow"><span>Martes</span><span class="small" style="text-align:right">${runText(c)}</span></div><div class="urow"><span>Sábado</span><span class="small" style="text-align:right">${c.s}</span></div></div></div>`;
   }).join('');
 }
 document.querySelectorAll('#horizonBtns .btn').forEach(b=>b.onclick=()=>{horizon=+b.dataset.n;renderUpcoming()});
 const ord=x=>(x.block-1)*WEEKS+x.week;
 const fmtShort=d=>new Date(d).toLocaleDateString('es-ES',{day:'numeric',month:'short'}).replace('.','');
-function seriesFor(id){
+function seriesFor(id,vk){
   const legacy=state.legacyLogs.filter(x=>x.exercise===id).sort((a,b)=>a.date.localeCompare(b.date)).map(x=>({v:x.weight,ok:x.completed==='yes',lab:`Anterior · B${x.block} S${x.week}`,date:x.date}));
-  const cur=state.logs.filter(x=>x.exercise===id).sort((a,b)=>ord(a)-ord(b)||a.date.localeCompare(b.date)).map(x=>({v:x.weight,ok:x.completed==='yes',lab:`B${x.block} · S${x.week}${isDeload(x.week)?' descarga':''}`,date:x.date}));
+  const cur=state.logs.filter(x=>x.exercise===id&&(!vk||vkeyOf(x)===vk)).sort((a,b)=>ord(a)-ord(b)||a.date.localeCompare(b.date)).map(x=>({v:x.weight,ok:x.completed==='yes',lab:`B${x.block} · S${x.week}${isDeload(x.week)?' descarga':''}`,date:x.date}));
   // si la S1 migrada repite el último registro antiguo, no lo duplicamos
   if(legacy.length&&cur.length&&cur[0].date===legacy[legacy.length-1].date)legacy.pop();
   const pts=[...legacy,...cur];
   // proyección: semanas restantes del bloque actual
   const proj=[]; const left=WEEKS-state.week+1;
-  projectWeeks(left).forEach(wk=>{const x=wk.ex[id];if(x&&!x.done)proj.push({v:x.target,proj:true,lab:`B${wk.block} · S${wk.week}${isDeload(wk.week)?' descarga':''} · objetivo`})});
+  if(!vk||vk===varKey(id))projectWeeks(left).forEach(wk=>{const x=wk.ex[id];if(x&&!x.done&&x.target!=null&&wk.block===state.block)proj.push({v:x.target,proj:true,lab:`B${wk.block} · S${wk.week}${isDeload(wk.week)?' descarga':''} · objetivo`})});
   return {pts,proj};
 }
 function lineChart(pts,proj,opt){
@@ -606,12 +634,13 @@ function renderCharts(){
   const box=document.getElementById('charts'); let html='<div class="charts">'; const jobs=[];
   DAYS.forEach(day=>{
     html+=`<div class="daylabel">${day}</div>`;
-    Object.entries(EX).filter(([_,e])=>e.day===day).forEach(([id,e])=>{
-      const {pts,proj}=seriesFor(id); const opt={fmt:v=>fmtKg(Math.round(v*2)/2),unit:e.unit,minSpan:5,aria:`Progreso de ${e.name}`};
+    Object.entries(EX).filter(([_,e])=>e.day===day).flatMap(([id])=>VAR[id]?VAR[id].filter(v=>v.k===varKey(id)||state.logs.some(x=>x.exercise===id&&vkeyOf(x)===v.k)).map(v=>[id,v.k]):[[id,null]]).forEach(([id,vk])=>{
+      const e=exv(id,state.block,vk||undefined); const cid=id+(vk?'-'+vk:'');
+      const {pts,proj}=seriesFor(id,vk); const opt={fmt:v=>fmtKg(Math.round(v*2)/2),unit:e.unit,minSpan:5,aria:`Progreso de ${e.name}`};
       const nonDel=pts.filter(p=>!/descarga/.test(p.lab)); const first=nonDel[0]||pts[0], lastP=pts[pts.length-1];
       const best=pts.length?Math.max(...pts.map(p=>p.v)):null; const d=pts.length>1&&first?lastP.v-first.v:null;
-      html+=`<div class="chartcard" data-id="${id}"><h3>${e.name}</h3>`+(pts.length?`<div class="now">${fmtKg(lastP.v)} <span>${e.unit}</span></div><div class="chg">${d!=null?`${d>0?'+':''}${fmtKg(d)} desde el inicio · `:''}máx. ${fmtKg(best)}</div>${lineChart(pts,proj,opt)}`:`<div class="empty">Aún sin registros.<br>Aparecerá al registrar el primero.</div>`)+'</div>';
-      if(pts.length)jobs.push([id,[...pts,...proj],opt]);
+      html+=`<div class="chartcard" data-id="${cid}"><h3>${e.name}</h3>`+(pts.length?`<div class="now">${fmtKg(lastP.v)} <span>${e.unit}</span></div><div class="chg">${d!=null?`${d>0?'+':''}${fmtKg(d)} desde el inicio · `:''}máx. ${fmtKg(best)}</div>${lineChart(pts,proj,opt)}`:`<div class="empty">Aún sin registros.<br>Aparecerá al registrar el primero.</div>`)+'</div>';
+      if(pts.length)jobs.push([cid,[...pts,...proj],opt]);
     });
   });
   // running: una gráfica por distancia (arriba = más rápido), comparando ciclo con ciclo
@@ -632,7 +661,7 @@ function renderCharts(){
 function renderHow(){
   const sign=v=>v>0?'+'+fmtKg(v):v===0?'=':fmtKg(v);
   const stepText=e=>{const pt=e.start2!=null?e.pattern.slice(1):e.pattern;const nz=pt.filter(v=>v);if(nz.length===pt.length&&nz.every(v=>v===nz[0]))return sign(nz[0])+' cada semana';if(nz.length&&nz.every(v=>v===nz[0])&&pt.every((v,i)=>i===0||!!v!==!!pt[i-1]))return sign(nz[0])+' cada 2 semanas';return pt.map(sign).join(', ')};
-  const rows=Object.values(EX).map(e=>`<tr><td>${e.name}</td><td>${e.sets}</td><td>${stepText(e)}</td><td>${e.noDeload?'no se hace':'×'+String(e.deload).replace('.',',')+' · '+e.deloadSets}</td><td>${sign(e.blockStep)}</td><td>${e.rest}</td></tr>`).join('');
+  const rows=Object.entries(EX).map(([id,e])=>`<tr><td>${VAR[id]?VAR[id].map(v=>exv(id,1,v.k).name).join(' → '):e.name}</td><td>${e.sets}</td><td>${stepText(e)}</td><td>${e.noDeload?'no se hace':'×'+String(e.deload).replace('.',',')+' · '+e.deloadSets}</td><td>${sign(e.blockStep)}</td><td>${e.rest}</td></tr>`).join('');
   document.getElementById('howBody').innerHTML=`
   <p>Bloques de <b>6 semanas</b>: 5 de carga que suben poco a poco y 1 de descarga para recuperarte.</p>
   <div class="wk"><div><b>S1</b>Carga 1</div><div><b>S2</b>Carga 2</div><div><b>S3</b>Carga 3</div><div><b>S4</b>Carga 4</div><div class="st"><b>S5</b>Fuerte</div><div class="dl"><b>S6</b>Descarga</div></div>
@@ -652,6 +681,15 @@ function renderHow(){
     <li><b>Tercera vez seguida con ese peso:</b> bajas un 10 %. Ahí sí estás estancado.</li>
     <li><b>Bloque siguiente:</b> si en el bloque tuviste que bajar peso, o fallaste claramente la semana fuerte, el bloque nuevo no sube: empieza en tu S2 y vuelves a ese peso hacia la S3.</li>
     <li><b>2 o más ejercicios con "fallo" en la misma semana:</b> aparece el botón para adelantar la descarga. Los "casi" no cuentan.</li>
+  </ul>
+  <h3>Rotación de accesorios</h3>
+  <p>La sentadilla del lunes y la banca del viernes cambian de variante <b>cada bloque</b>, nunca dentro del bloque (con 1 sesión por semana hacen falta las 6 semanas para progresar). Los básicos no cambian.</p>
+  <ul>
+    <li><b>Lunes:</b> sentadilla frontal → sentadilla con pausa → búlgara pesada.</li>
+    <li><b>Viernes:</b> banca DB con pausa → press inclinado DB → banca barra agarre cerrado.</li>
+    <li>Bloque 1 = opción 1, bloque 2 = opción 2, bloque 3 = opción 3, y vuelta a empezar. Mismo 3×5 y misma progresión; no se hacen en la descarga.</li>
+    <li>Cada variante tiene su historial. Al volver a una, empieza en tu S2 de la última vez + un escalón (si la semana fuerte salió). Si es nueva, eliges el peso el primer día.</li>
+    <li>Puedes cambiarla a mano con "Cambiar"; vale para todo el bloque.</li>
   </ul>
   <h3>Serie extra 1×6</h3>
   <p>Tras las series de 3 de banca y sentadilla, una serie de 6 al ~85–88 % del peso del día. Da más volumen sin cansarte mucho. No se hace en la descarga.</p>
